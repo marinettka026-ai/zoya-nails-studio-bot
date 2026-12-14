@@ -720,15 +720,18 @@ async def get_bookings_for_reminder(window_start: str, window_end: str):
         return await cursor.fetchall()
 
 
-async def mark_booking_reminder_sent(booking_id: int):
+async def mark_booking_reminder_sent(booking_id: int, date: str, time: str):
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute(
             """
             UPDATE bookings
             SET reminder_sent = 1
             WHERE id = ?
+              AND status = 'confirmed'
+              AND date = ?
+              AND time = ?
             """,
-            (booking_id,),
+            (booking_id, date, time),
         )
         await db.commit()
 
