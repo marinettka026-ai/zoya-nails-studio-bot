@@ -1,8 +1,12 @@
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from database.queries import (
     get_combined_booking_full_info,
+    get_booking_by_id,
     mark_booking_reminder_sent,
 )
 
@@ -104,10 +108,23 @@ def _build_client_services_text(booking: dict, language: str) -> str:
     return "\n".join(lines)
 
 
+def _reminder_eligible(booking, now):
+    if not booking or booking["status"] != "confirmed" or booking["reminder_sent"]:
+        return False
+    try:
+        appointment = datetime.fromisoformat(
+            f"{booking['date']} {booking['time']}"
+        ).replace(tzinfo=now.tzinfo)
+    except (ValueError, TypeError):
+        return False
+    return now < appointment < now + timedelta(hours=24)
+
+
 async def send_client_booking_reminder(bot: Bot, booking_id: int) -> bool:
     booking = await get_combined_booking_full_info(booking_id)
 
-    if not booking:
+    now = datetime.now(ZoneInfo("Europe/Lisbon"))
+    if not _reminder_eligible(booking, now):
         return False
 
     client_telegram_id = booking.get("client_telegram_id")
@@ -129,13 +146,20 @@ async def send_client_booking_reminder(bot: Bot, booking_id: int) -> bool:
         )
     else:
         text = (
-            "🌸 Нагадуємо про ваш запис у ZoYA Nails Studio завтра\n\n"
+            "🌸 Нагадуємо про ваш запис у ZoYA Nails Studio\n\n"
             f"💅 Процедури:\n{services_text}\n\n"
             f"👩 Майстер: {booking['master_name']}\n"
             f"📅 Дата: {booking['date']}\n"
             f"🕒 Час: {booking['time']}\n\n"
             "До зустрічі 🤍"
         )
+
+    # The worker's list may be stale after cancellation or rescheduling.
+    current = await get_booking_by_id(booking_id)
+    if not _reminder_eligible(current, datetime.now(ZoneInfo("Europe/Lisbon"))):
+        return False
+    if any(current[key] != booking[key] for key in ("date", "time", "client_id", "master_id")):
+        return False
 
     try:
         await bot.send_message(
@@ -145,5 +169,5 @@ async def send_client_booking_reminder(bot: Bot, booking_id: int) -> bool:
     except Exception:
         return False
 
-    await mark_booking_reminder_sent(booking_id)
+    await mark_booking_reminder_sent(booking_id, booking['date'], booking['time'])
     return True
