@@ -1,3 +1,4 @@
+from services.booking_lock import serialized_booking_mutation
 import json
 
 from aiogram import F, Router
@@ -83,6 +84,7 @@ async def delete_google_events(raw_value):
 
 
 @router.callback_query(F.data.startswith("master_confirm:"))
+@serialized_booking_mutation
 async def master_confirm_payment(callback: CallbackQuery):
     booking_id = int(callback.data.split(":")[1])
 
@@ -102,6 +104,10 @@ async def master_confirm_payment(callback: CallbackQuery):
             "Цей запис уже підтверджено ✅",
             show_alert=True,
         )
+        return
+
+    if booking["status"] != "waiting_confirmation":
+        await callback.answer("Запис більше не очікує підтвердження.", show_alert=True)
         return
 
     services = booking.get("services", [])
@@ -164,6 +170,7 @@ async def master_confirm_payment(callback: CallbackQuery):
 
             calendar_events_to_create.append(
                 {
+                    "booking_service_id": service_item["id"],
                     "calendar_id": master["calendar_id"],
                     "client_name": booking["client_name"],
                     "client_phone": booking["client_phone"],
@@ -191,15 +198,18 @@ async def master_confirm_payment(callback: CallbackQuery):
     try:
         for event_data in calendar_events_to_create:
             event = create_calendar_event(
-                **event_data,
+                **{k: v for k, v in event_data.items() if k != "booking_service_id"},
             )
 
             event_id = event.get("id")
 
+            if not event_id:
+                raise ValueError("missing Google event id")
             if event_id:
                 created_calendar_events.append(
                     {
                         "calendar_id": event_data["calendar_id"],
+                        "booking_service_id": event_data["booking_service_id"],
                         "event_id": event_id,
                     }
                 )
@@ -284,6 +294,7 @@ async def master_confirm_payment(callback: CallbackQuery):
 
 
 @router.callback_query(F.data.startswith("master_reject:"))
+@serialized_booking_mutation
 async def master_reject_booking(
     callback: CallbackQuery,
 ):

@@ -3,6 +3,8 @@ import re
 from zoneinfo import ZoneInfo
 
 from google.oauth2 import service_account
+from google_auth_httplib2 import AuthorizedHttp
+import httplib2
 from googleapiclient.discovery import build
 
 from config import GOOGLE_SERVICE_ACCOUNT_FILE
@@ -27,11 +29,14 @@ PEDICURE_EVENT_WORDS = {
 }
 
 
-def get_calendar_service():
+def get_calendar_service(timeout=None):
     credentials = service_account.Credentials.from_service_account_file(
         GOOGLE_SERVICE_ACCOUNT_FILE,
         scopes=SCOPES,
     )
+
+    if timeout is not None:
+        return build("calendar", "v3", http=AuthorizedHttp(credentials, http=httplib2.Http(timeout=timeout)), cache_discovery=False)
 
     return build(
         "calendar",

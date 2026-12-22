@@ -1960,9 +1960,11 @@ async def reschedule_client_booking(
     telegram_id: int,
     new_date: str,
     new_time: str,
+    calendar_events=None,
 ) -> bool:
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
 
         cursor = await db.execute(
             """
@@ -2034,13 +2036,15 @@ async def reschedule_client_booking(
             SET date = ?,
                 time = ?,
                 end_time = ?,
-                reminder_sent = 0
+                reminder_sent = 0,
+                calendar_event_id = COALESCE(?, calendar_event_id)
             WHERE id = ?
             """,
             (
                 new_date,
                 new_time,
                 current_dt.strftime("%H:%M"),
+                json.dumps(calendar_events, ensure_ascii=False) if calendar_events is not None else None,
                 booking_id,
             ),
         )

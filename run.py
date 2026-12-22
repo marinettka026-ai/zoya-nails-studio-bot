@@ -54,6 +54,7 @@ from handlers.master.schedule import router as master_schedule_router
 log_memory("after_master_handlers")
 
 from services.notifications import send_client_booking_reminder
+from services.calendar_sync import reconcile_upcoming
 log_memory("after_notifications_import")
 
 LISBON_TZ = ZoneInfo("Europe/Lisbon")
@@ -63,6 +64,7 @@ REMINDER_CHECK_INTERVAL = 300  # 5 хвилин
 async def reminder_worker(bot: Bot):
     while True:
         try:
+            await reconcile_upcoming(datetime.now(LISBON_TZ))
             now = datetime.now(LISBON_TZ)
             window_end = now + timedelta(hours=24)
 

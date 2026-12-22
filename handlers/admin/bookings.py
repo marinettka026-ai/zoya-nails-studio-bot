@@ -1,3 +1,4 @@
+from services.booking_lock import serialized_booking_mutation
 import json
 
 from aiogram import F, Router
@@ -398,6 +399,7 @@ async def admin_cancel_booking_confirm(
 
 
 @router.callback_query(F.data.startswith("admin_cancel_booking:"))
+@serialized_booking_mutation
 async def admin_cancel_booking(
     callback: CallbackQuery,
 ):
@@ -503,6 +505,7 @@ async def admin_bookings_back(
 
 
 @router.message(F.text == "/clear_bookings")
+@serialized_booking_mutation
 async def clear_bookings(message: Message):
     if message.from_user.id not in ADMIN_IDS:
         return
