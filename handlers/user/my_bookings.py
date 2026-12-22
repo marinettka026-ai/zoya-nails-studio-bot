@@ -1,3 +1,5 @@
+from services.booking_lock import serialized_booking_mutation
+from services.calendar_sync import reconcile_booking
 import calendar
 import json
 from datetime import date, datetime, timedelta
@@ -17,10 +19,10 @@ from database.queries import (
     get_active_bookings_by_telegram_id,
     get_booking_by_id,
     get_booking_selected_services,
+    get_service_by_id,
     get_master_by_id,
     get_user_by_telegram_id,
     reschedule_client_booking,
-    update_booking_calendar_events,
 )
 from handlers.user.booking import (
     date_has_available_time,
@@ -631,6 +633,7 @@ async def cancel_booking_handler(callback: CallbackQuery):
 
 
 @router.callback_query(F.data.startswith("cancel_booking_confirm:"))
+@serialized_booking_mutation
 async def cancel_booking_confirm_handler(callback: CallbackQuery, state: FSMContext):
     booking_id = int(callback.data.split(":", 1)[1])
     language = await get_user_language(callback.from_user.id)
@@ -647,6 +650,12 @@ async def cancel_booking_confirm_handler(callback: CallbackQuery, state: FSMCont
             show_alert=True,
         )
         return
+
+    if booking["status"] == "confirmed":
+        if not await reconcile_booking(booking_id):
+            await callback.answer("Не вдалося перевірити запис. Зверніться до майстра.", show_alert=True)
+            return
+        booking = await get_booking_by_id(booking_id)
 
     if not can_change_booking(booking):
         text = (
@@ -874,14 +883,40 @@ async def reschedule_time_handler(callback: CallbackQuery, state: FSMContext):
 
 
 @router.callback_query(F.data == "reschedule_confirm")
+@serialized_booking_mutation
 async def reschedule_confirm_handler(callback: CallbackQuery, state: FSMContext):
     language = await get_user_language(callback.from_user.id)
     data = await state.get_data()
 
+    if not all(key in data for key in ("reschedule_booking_id", "reschedule_new_date", "reschedule_new_time")):
+        await callback.answer("Запис змінився. Відкрийте його повторно.", show_alert=True)
+        return
     booking_id = data["reschedule_booking_id"]
     new_date = data["reschedule_new_date"]
     new_time = data["reschedule_new_time"]
-    selected_services = data["reschedule_selected_services"]
+    bookings = await get_active_bookings_by_telegram_id(callback.from_user.id)
+    booking = next((b for b in bookings if b["id"] == booking_id), None)
+    if booking and booking["status"] == "confirmed":
+        if not await reconcile_booking(booking_id):
+            await callback.answer("Не вдалося перевірити запис. Зверніться до майстра.", show_alert=True)
+            return
+        booking = await get_booking_by_id(booking_id)
+    if (not booking or not can_change_booking(booking)
+            or booking["date"] != data.get("old_date")
+            or booking["time"] != data.get("old_time")
+            or booking["calendar_event_id"] != data.get("old_calendar_event_id")):
+        await callback.answer("Запис змінився. Відкрийте його повторно.", show_alert=True)
+        return
+    selected_services = await build_selected_services_for_booking(booking_id)
+    services = await get_booking_selected_services(booking_id)
+    # The availability engine uses catalog duration. If a master manually
+    # resized a procedure, do not reserve a different interval than checked.
+    for service in services:
+        catalog = await get_service_by_id(service["service_id"])
+        expected = int(catalog["duration"]) + sum(int(e.get("duration", 0)) for e in service["extras"]) if catalog else -1
+        if expected != service["duration"]:
+            await callback.answer("Тривалість запису змінилася. Зверніться до майстра.", show_alert=True)
+            return
 
     master = await get_master_by_id(
         data["reschedule_master_id"],
@@ -903,37 +938,25 @@ async def reschedule_confirm_handler(callback: CallbackQuery, state: FSMContext)
         return
 
     old_calendar_events = parse_calendar_events(
-        data.get("old_calendar_event_id"),
+        booking["calendar_event_id"],
     )
 
-    # Спочатку оновлюємо БД.
-    changed = await reschedule_client_booking(
-        booking_id=booking_id,
-        telegram_id=callback.from_user.id,
-        new_date=new_date,
-        new_time=new_time,
-    )
-
-    if not changed:
-        await callback.answer(
-            "Не вдалося перенести запис",
-            show_alert=True,
-        )
-        return
-
-    booking = await get_booking_by_id(booking_id)
-    services = await get_booking_selected_services(booking_id)
+    current_dt = datetime.strptime(f"{new_date} {new_time}", "%Y-%m-%d %H:%M")
 
     # Створюємо нові події Google Calendar.
     new_calendar_events = []
 
     try:
         for service in services:
+            event_dt = current_dt
+            current_dt += timedelta(minutes=service["duration"])
+            if event_dt.date() != current_dt.date():
+                raise ValueError("overnight appointment")
             service_master = await get_master_by_id(
                 service["master_id"],
             )
 
-            if not service_master or not service_master["calendar_id"]:
+            if booking["status"] != "confirmed" or not service_master or not service_master["calendar_id"]:
                 continue
 
             service_name = (
@@ -948,20 +971,33 @@ async def reschedule_confirm_handler(callback: CallbackQuery, state: FSMContext)
                 client_phone=booking["client_phone"],
                 service_name=service_name,
                 master_name=service_master["name"],
-                date=service["date"],
-                time=service["start_time"],
+                date=event_dt.date().isoformat(),
+                time=event_dt.strftime("%H:%M"),
                 duration=service["duration"],
             )
 
             event_id = event.get("id")
 
+            if not event_id:
+                raise ValueError("missing Google event id")
             if event_id:
                 new_calendar_events.append(
                     {
                         "calendar_id": service_master["calendar_id"],
+                        "booking_service_id": service["id"],
                         "event_id": event_id,
                     }
                 )
+
+        changed = await reschedule_client_booking(
+            booking_id=booking_id,
+            telegram_id=callback.from_user.id,
+            new_date=new_date,
+            new_time=new_time,
+            calendar_events=new_calendar_events,
+        )
+        if not changed:
+            raise ValueError("booking no longer active")
 
     except Exception as error:
         print(
@@ -993,20 +1029,13 @@ async def reschedule_confirm_handler(callback: CallbackQuery, state: FSMContext)
 
         if calendar_id and event_id:
             try:
-                delete_calendar_event(
-                    calendar_id=calendar_id,
-                    event_id=event_id,
-                )
+                if not delete_calendar_event(calendar_id=calendar_id, event_id=event_id):
+                    print("OLD GOOGLE EVENT DELETE FAILED:", booking_id)
             except Exception as error:
                 print(
                     "OLD GOOGLE EVENT DELETE ERROR:",
                     repr(error),
                 )
-
-    await update_booking_calendar_events(
-        booking_id,
-        new_calendar_events,
-    )
 
     # Повідомляємо майстра про перенесення.
     if master and master["telegram_id"]:

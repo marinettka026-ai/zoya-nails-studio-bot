@@ -1,3 +1,4 @@
+from services.booking_lock import serialized_booking_mutation
 import asyncio
 import calendar
 from datetime import date, datetime, timedelta
@@ -1344,6 +1345,7 @@ async def phone_only_by_button_handler(message: Message):
 
 
 @router.callback_query(F.data == "confirm_booking")
+@serialized_booking_mutation
 async def confirm_booking_handler(callback: CallbackQuery, state: FSMContext):
     if await stop_blocked_callback(callback):
         return

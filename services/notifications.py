@@ -4,6 +4,9 @@ from zoneinfo import ZoneInfo
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from services.booking_lock import serialized_booking_mutation
+from services.calendar_sync import reconcile_booking
+
 from database.queries import (
     get_combined_booking_full_info,
     get_booking_by_id,
@@ -120,7 +123,10 @@ def _reminder_eligible(booking, now):
     return now < appointment < now + timedelta(hours=24)
 
 
+@serialized_booking_mutation
 async def send_client_booking_reminder(bot: Bot, booking_id: int) -> bool:
+    if not await reconcile_booking(booking_id):
+        return False
     booking = await get_combined_booking_full_info(booking_id)
 
     now = datetime.now(ZoneInfo("Europe/Lisbon"))
